@@ -1,54 +1,64 @@
 package co.empresa.apigateway.filter;
 
-
-import jakarta.servlet.*;
-import jakarta.servlet.http.*;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.core.annotation.Order;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.cloud.gateway.filter.GatewayFilterChain;
+import org.springframework.cloud.gateway.filter.GlobalFilter;
+import org.springframework.core.Ordered;
+import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.stereotype.Component;
-import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.Mono;
 
-import java.io.IOException;
-
-@Slf4j
 @Component
-@Order(1) // Se ejecuta primero, antes del filtro JWT
-public class RequestLoggingFilter extends OncePerRequestFilter {
+public class RequestLoggingFilter implements GlobalFilter, Ordered {
+
+    private static final Logger log =
+            LoggerFactory.getLogger(RequestLoggingFilter.class);
 
     @Override
-    protected void doFilterInternal(HttpServletRequest request,
-                                    HttpServletResponse response,
-                                    FilterChain chain)
-            throws ServletException, IOException {
+    public Mono<Void> filter(ServerWebExchange exchange,
+                             GatewayFilterChain chain) {
 
-        long startTime = System.currentTimeMillis();
+        long start = System.currentTimeMillis();
 
-        String requestId  = request.getHeader("X-Request-Id");
-        String method     = request.getMethod();
-        String uri        = request.getRequestURI();
-        String clientIp   = getClientIp(request);
-        String userAgent  = request.getHeader("User-Agent");
+        ServerHttpRequest request = exchange.getRequest();
 
-        // Log de entrada — antes de procesar
-        log.info("→ IN  | id={} | {} {} | ip={} | ua={}",
-                requestId, method, uri, clientIp, userAgent);
+        String method = request.getMethod() != null
+                ? request.getMethod().name()
+                : "UNKNOWN";
 
-        try {
-            chain.doFilter(request, response);
-        } finally {
-            // Log de salida — siempre se ejecuta, incluso si hay excepción
-            long duration = System.currentTimeMillis() - startTime;
-            log.info("← OUT | id={} | {} {} | status={} | {}ms",
-                    requestId, method, uri, response.getStatus(), duration);
-        }
+        String path = request.getURI().getPath();
+
+        String ip = request.getRemoteAddress() != null
+                ? request.getRemoteAddress().toString()
+                : "unknown";
+
+        log.info("→ {} {} | ip={}", method, path, ip);
+
+        return chain.filter(exchange)
+                .then(Mono.fromRunnable(() -> {
+
+                    long duration =
+                            System.currentTimeMillis() - start;
+
+                    int status = exchange.getResponse()
+                            .getStatusCode() != null
+                            ? exchange.getResponse()
+                            .getStatusCode()
+                            .value()
+                            : 0;
+
+                    log.info("← {} {} | status={} | {}ms",
+                            method,
+                            path,
+                            status,
+                            duration);
+                }));
     }
 
-    // Considera proxies y load balancers para obtener la IP real del cliente
-    private String getClientIp(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isEmpty()) {
-            return forwarded.split(",")[0].trim(); // Primera IP de la cadena
-        }
-        return request.getRemoteAddr();
+    @Override
+    public int getOrder() {
+        return -1;
     }
 }
